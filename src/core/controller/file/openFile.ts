@@ -1,6 +1,7 @@
 import { parseYamlFrontmatter } from "@core/context/instructions/user-instructions/frontmatter"
 import { StateManager } from "@core/storage/StateManager"
 import { openFile as openFileIntegration } from "@integrations/misc/open-file"
+import { AMA_SUMMARY_URI_SCHEME, handleSummaryViewerUri } from "@integrations/summary-viewer/SummaryViewerManager"
 import { Empty, StringRequest } from "@shared/proto/cline/common"
 import { REMOTE_URI_SCHEME } from "@shared/remote-config/constants"
 import type { GlobalInstructionsFile } from "@shared/remote-config/schema"
@@ -17,12 +18,16 @@ import { Controller } from ".."
  *                - remote://rule/{ruleName}
  *                - remote://workflow/{workflowName}
  *                - remote://skill/{skillName}
+ *                And internal AMA Summary Viewer actions:
+ *                - ama-summary://{action}
  * @returns Empty response
  */
-export async function openFile(_controller: Controller, request: StringRequest): Promise<Empty> {
+export async function openFile(controller: Controller, request: StringRequest): Promise<Empty> {
 	if (request.value) {
-		// Check for remote:// prefix for remote rules/workflows
-		if (request.value.startsWith(REMOTE_URI_SCHEME)) {
+		if (request.value.startsWith(AMA_SUMMARY_URI_SCHEME)) {
+			await handleSummaryViewerUri(controller, request.value)
+		} else if (request.value.startsWith(REMOTE_URI_SCHEME)) {
+			// Check for remote:// prefix for remote rules/workflows
 			await openRemoteFile(request.value)
 		} else {
 			await openFileIntegration(request.value)

@@ -2,11 +2,13 @@ import { sendShowWebviewEvent } from "@core/controller/ui/subscribeToShowWebview
 import { WebviewProvider } from "@core/webview"
 import * as vscode from "vscode"
 import { ManualModeHandler } from "@/core/api/providers/manual"
+import { getLatestTalkToLlmModelsState, loadCachedTalkToLlmCatalog } from "@/core/api/providers/talktollmCatalog"
 import { handleGrpcRequest, handleGrpcRequestCancel } from "@/core/controller/grpc-handler"
 import { HostProvider } from "@/hosts/host-provider"
 import { ExtensionRegistryInfo } from "@/registry"
 import type { ExtensionMessage } from "@/shared/ExtensionMessage"
 import { Logger } from "@/shared/services/Logger"
+import { getFallbackTalkToLlmCatalog } from "@/shared/talktollmModels"
 import { WebviewMessage } from "@/shared/WebviewMessage"
 
 /*
@@ -193,6 +195,22 @@ export class VscodeWebviewProvider extends WebviewProvider implements vscode.Web
 			}
 			case "manual_paste_response": {
 				await ManualModeHandler.pasteAndSubmitFromClipboard()
+				break
+			}
+			case "talktollm_get_models": {
+				const initialCatalog = loadCachedTalkToLlmCatalog() || getFallbackTalkToLlmCatalog()
+				await postMessageToWebview({
+					type: "talktollm_models",
+					talktollmModels: {
+						catalog: initialCatalog,
+						syncing: true,
+					},
+				})
+				const latestState = await getLatestTalkToLlmModelsState(Boolean(message.forceRefresh))
+				await postMessageToWebview({
+					type: "talktollm_models",
+					talktollmModels: latestState,
+				})
 				break
 			}
 			default: {

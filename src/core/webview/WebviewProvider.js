@@ -1,0 +1,199 @@
+import { existsSync } from "node:fs";
+import path from "node:path";
+import { Controller } from "@core/controller/index";
+import axios from "axios";
+import { readFile } from "fs/promises";
+import { HostProvider } from "@/hosts/host-provider";
+import { Logger } from "@/shared/services/Logger";
+import { getNonce } from "./getNonce";
+export class WebviewProvider {
+    context;
+    static instance = null;
+    controller;
+    constructor(context) {
+        this.context = context;
+        WebviewProvider.instance = this;
+        // Create controller with cache service
+        this.controller = new Controller(context);
+    }
+    async dispose() {
+        await this.controller.dispose();
+        WebviewProvider.instance = null;
+    }
+    static getInstance() {
+        if (!WebviewProvider.instance) {
+            throw new Error("WebviewProvider instance not initialized. Make sure to create a WebviewProvider instance first.");
+        }
+        return WebviewProvider.instance;
+    }
+    static getVisibleInstance() {
+        return WebviewProvider.instance?.isVisible() ? WebviewProvider.instance : undefined;
+    }
+    static async disposeAllInstances() {
+        if (WebviewProvider.instance) {
+            await WebviewProvider.instance.dispose();
+        }
+    }
+    /**
+     * Resolves the webview URL for the synced Ambient Language core assets,
+     * preferring the packaged webview build folder with fallback to the local ambientlanguage repo.
+     */
+    getAmbientCoreUrl() {
+        const extRoot = HostProvider.get().extensionFsPath;
+        const builtCorePath = path.resolve(extRoot, "webview-ui", "build", "ambient-core", "app.js");
+        if (existsSync(builtCorePath)) {
+            return this.getExtensionUrl("webview-ui", "build", "ambient-core");
+        }
+        const localCorePath = path.resolve(extRoot, "ambientlanguage", "packages", "core", "app.js");
+        if (existsSync(localCorePath)) {
+            return this.getExtensionUrl("ambientlanguage", "packages", "core");
+        }
+        return this.getExtensionUrl("webview-ui", "build", "ambient-core");
+    }
+    /**
+     * Defines and returns the HTML that should be rendered within the webview panel.
+     *
+     * @remarks This is also the place where references to the React webview build files
+     * are created and inserted into the webview HTML.
+     *
+     * @returns A template string literal containing the HTML that should be
+     * rendered within the webview panel
+     */
+    getHtmlContent() {
+        // Get the local path to main script run in the webview,
+        // then convert it to a url we can use in the webview.
+        // The JS file from the React build output
+        const scriptUrl = this.getExtensionUrl("webview-ui", "build", "assets", "index.js");
+        // The CSS file from the React build output
+        const stylesUrl = this.getExtensionUrl("webview-ui", "build", "assets", "index.css");
+        // The codicon font from the React build output
+        const codiconsUrl = this.getExtensionUrl("node_modules", "@vscode", "codicons", "dist", "codicon.css");
+        const ambientCoreUrl = this.getAmbientCoreUrl();
+        const nonce = getNonce();
+        return /*html*/ `
+			<!DOCTYPE html>
+			<html lang="en">
+				<head>
+				<meta charset="utf-8">
+				<meta name="viewport" content="width=device-width,initial-scale=1,shrink-to-fit=no">
+				<meta name="theme-color" content="#000000">
+				<meta name="ambient-core-base-url" content="${ambientCoreUrl}">
+				<meta name="csp-nonce" content="${nonce}">
+				<link rel="stylesheet" type="text/css" href="${stylesUrl}">
+				<link href="${codiconsUrl}" rel="stylesheet" />
+				<meta http-equiv="Content-Security-Policy" content="default-src 'none';
+					connect-src ${this.getCspSource()} https://*.posthog.com https://*.cline.bot https://pypi.org https://files.pythonhosted.org; 
+					font-src ${this.getCspSource()} data: https://fonts.gstatic.com; 
+					style-src ${this.getCspSource()} 'unsafe-inline' https://fonts.googleapis.com; 
+					img-src ${this.getCspSource()} https: data:; 
+					frame-src 'self' ${this.getCspSource()} blob: data:;
+					script-src 'nonce-${nonce}' ${this.getCspSource()} 'unsafe-eval';">
+				<title>AMA Code</title>
+			</head>
+			<body>
+				<noscript>You need to enable JavaScript to run this app.</noscript>
+				<div id="root"></div>
+				<script type="module" nonce="${nonce}" src="${scriptUrl}"></script>
+			</body>
+		</html>
+		`;
+    }
+    /**
+     * Reads the Vite dev server port from the generated port file to avoid conflicts
+     * Returns a Promise that resolves to the port number
+     * If the file doesn't exist or can't be read, it resolves to the default port
+     */
+    getDevServerPort() {
+        const DEFAULT_PORT = 25463;
+        const portFilePath = path.join(__dirname, "..", "webview-ui", ".vite-port");
+        return readFile(portFilePath, "utf8")
+            .then((portFile) => {
+            const port = Number.parseInt(portFile.trim()) || DEFAULT_PORT;
+            Logger.info(`[getDevServerPort] Using dev server port ${port} from .vite-port file`);
+            return port;
+        })
+            .catch((_err) => {
+            Logger.warn(`[getDevServerPort] Port file not found or couldn't be read at ${portFilePath}, using default port: ${DEFAULT_PORT}`);
+            return DEFAULT_PORT;
+        });
+    }
+    /**
+     * Connects to the local Vite dev server to allow HMR, with fallback to the bundled assets
+     *
+     * @param webview A reference to the extension webview
+     * @returns A template string literal containing the HTML that should be
+     * rendered within the webview panel
+     */
+    async getHMRHtmlContent() {
+        const localPort = await this.getDevServerPort();
+        const localServerUrl = `localhost:${localPort}`;
+        // Check if local dev server is running with a short timeout so fallback to bundled assets is instant.
+        try {
+            await axios.get(`http://${localServerUrl}`, { timeout: 1000 });
+        }
+        catch (_error) {
+            return this.getHtmlContent();
+        }
+        const nonce = getNonce();
+        const stylesUrl = this.getExtensionUrl("webview-ui", "build", "assets", "index.css");
+        const codiconsUrl = this.getExtensionUrl("node_modules", "@vscode", "codicons", "dist", "codicon.css");
+        const devPublicCorePath = path.resolve(HostProvider.get().extensionFsPath, "webview-ui", "public", "ambient-core", "app.js");
+        const ambientCoreUrl = existsSync(devPublicCorePath)
+            ? `http://${localServerUrl}/ambient-core`
+            : this.getAmbientCoreUrl();
+        const scriptEntrypoint = "src/main.tsx";
+        const scriptUrl = `http://${localServerUrl}/${scriptEntrypoint}`;
+        const reactRefresh = /*html*/ `
+			<script nonce="${nonce}" type="module">
+				import RefreshRuntime from "http://${localServerUrl}/@react-refresh"
+				RefreshRuntime.injectIntoGlobalHook(window)
+				window.$RefreshReg$ = () => {}
+				window.$RefreshSig$ = () => (type) => type
+				window.__vite_plugin_react_preamble_installed__ = true
+			</script>
+		`;
+        const csp = [
+            "default-src 'none'",
+            `font-src ${this.getCspSource()} data: https://fonts.gstatic.com`,
+            `style-src ${this.getCspSource()} 'unsafe-inline' https://* http://${localServerUrl} http://0.0.0.0:${localPort}`,
+            `img-src ${this.getCspSource()} https: data:`,
+            `frame-src 'self' ${this.getCspSource()} http://${localServerUrl} http://0.0.0.0:${localPort} blob: data:`,
+            `script-src 'unsafe-eval' https://* http://${localServerUrl} http://0.0.0.0:${localPort} ${this.getCspSource()} 'nonce-${nonce}'`,
+            `connect-src ${this.getCspSource()} https://* ws://${localServerUrl} ws://0.0.0.0:${localPort} http://${localServerUrl} http://0.0.0.0:${localPort}`,
+        ];
+        return /*html*/ `
+			<!DOCTYPE html>
+			<html lang="en">
+				<head>
+					<meta charset="utf-8">
+					<meta name="viewport" content="width=device-width,initial-scale=1,shrink-to-fit=no">
+					<meta name="ambient-core-base-url" content="${ambientCoreUrl}">
+					<meta name="csp-nonce" content="${nonce}">
+					<meta http-equiv="Content-Security-Policy" content="${csp.join("; ")}">
+					<link rel="stylesheet" type="text/css" href="${stylesUrl}">
+					<link href="${codiconsUrl}" rel="stylesheet" />
+					<title>AMA Code</title>
+				</head>
+				<body>
+					<div id="root"></div>
+					${reactRefresh}
+					<script type="module" src="${scriptUrl}"></script>
+				</body>
+			</html>
+		`;
+    }
+    /**
+     * A helper function which will get the webview URL of a given file or resource in the extension directory.
+     *
+     * @remarks This URL can be used within a webview's HTML as a link to the
+     * given file/resource.
+     *
+     * @param pathList An array of strings representing the path to a file/resource in the extension directory.
+     * @returns A URL pointing to the file/resource
+     */
+    getExtensionUrl(...pathList) {
+        const assetPath = path.resolve(HostProvider.get().extensionFsPath, ...pathList);
+        return this.getWebviewUrl(assetPath);
+    }
+}
+//# sourceMappingURL=WebviewProvider.js.map

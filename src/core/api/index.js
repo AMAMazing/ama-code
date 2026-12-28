@@ -1,0 +1,96 @@
+import { Logger } from "@/shared/services/Logger";
+import { MANUAL_MODE_BASE_URL_MARKER, ManualModeHandler } from "./providers/manual";
+import { OpenAiHandler } from "./providers/openai";
+import { dispatchNtfyForResponse, NTFY_LEVEL_HEADER, NTFY_TOPIC_HEADER, TALKTOLM_BASE_URL_MARKER, TalkToLlmHandler, } from "./providers/talktollm";
+function wrapHandlerWithNtfy(handler, headers) {
+    const ntfyLevel = (headers?.[NTFY_LEVEL_HEADER] || "none").toLowerCase();
+    return {
+        getModel: () => handler.getModel(),
+        getApiStreamUsage: handler.getApiStreamUsage ? () => handler.getApiStreamUsage() : undefined,
+        abort: () => {
+            TalkToLlmHandler.killActiveProcesses();
+            ManualModeHandler.cancelPending("Request aborted.");
+            handler.abort?.();
+        },
+        async *createMessage(systemPrompt, messages, tools, useResponseApi) {
+            let effectiveSystemPrompt = systemPrompt;
+            if (ntfyLevel === "all") {
+                effectiveSystemPrompt +=
+                    "\n\nYou MUST include a `<summary>` tag inside your `<thinking>` block for every tool call. This summary should be a very brief, user-friendly explanation of the action you are about to take. For example: `<summary>Reading the project's configuration to check dependencies.</summary>`.";
+            }
+            let accumulatedText = "";
+            const stream = handler.createMessage(effectiveSystemPrompt, messages, tools, useResponseApi);
+            for await (const chunk of stream) {
+                if (chunk.type === "text") {
+                    accumulatedText += chunk.text;
+                }
+                yield chunk;
+            }
+            if (accumulatedText) {
+                await dispatchNtfyForResponse(accumulatedText, headers);
+            }
+        },
+    };
+}
+function createHandlerForProvider(_apiProvider, options, mode) {
+    const modelId = mode === "plan" ? options.planModeOpenAiModelId : options.actModeOpenAiModelId;
+    const isTalkToLlm = options.openAiBaseUrl === TALKTOLM_BASE_URL_MARKER;
+    const isManualMode = options.openAiBaseUrl === MANUAL_MODE_BASE_URL_MARKER;
+    if (isTalkToLlm) {
+        return new TalkToLlmHandler({
+            onRetryAttempt: options.onRetryAttempt,
+            modelId: modelId || "gemini",
+            headers: options.openAiHeaders,
+        });
+    }
+    if (isManualMode) {
+        return new ManualModeHandler({
+            onRetryAttempt: options.onRetryAttempt,
+            modelId: modelId || "manual-mode",
+            headers: options.openAiHeaders,
+        });
+    }
+    const cleanHeaders = { ...(options.openAiHeaders || {}) };
+    delete cleanHeaders[NTFY_TOPIC_HEADER];
+    delete cleanHeaders[NTFY_LEVEL_HEADER];
+    const openAiHandler = new OpenAiHandler({
+        onRetryAttempt: options.onRetryAttempt,
+        openAiApiKey: options.openAiApiKey,
+        openAiBaseUrl: options.openAiBaseUrl,
+        azureApiVersion: options.azureApiVersion,
+        azureIdentity: options.azureIdentity,
+        openAiHeaders: cleanHeaders,
+        openAiModelId: modelId,
+        openAiModelInfo: mode === "plan" ? options.planModeOpenAiModelInfo : options.actModeOpenAiModelInfo,
+        reasoningEffort: mode === "plan" ? options.planModeReasoningEffort : options.actModeReasoningEffort,
+    });
+    return wrapHandlerWithNtfy(openAiHandler, options.openAiHeaders);
+}
+export function buildApiHandler(configuration, mode) {
+    const { planModeApiProvider, actModeApiProvider, ...options } = configuration;
+    const apiProvider = mode === "plan" ? planModeApiProvider : actModeApiProvider;
+    try {
+        const thinkingBudgetTokens = mode === "plan" ? options.planModeThinkingBudgetTokens : options.actModeThinkingBudgetTokens;
+        if (thinkingBudgetTokens && thinkingBudgetTokens > 0) {
+            const handler = createHandlerForProvider(apiProvider, options, mode);
+            const modelInfo = handler.getModel().info;
+            if (modelInfo?.maxTokens && modelInfo.maxTokens > 0 && thinkingBudgetTokens > modelInfo.maxTokens) {
+                const clippedValue = modelInfo.maxTokens - 1;
+                if (mode === "plan") {
+                    options.planModeThinkingBudgetTokens = clippedValue;
+                }
+                else {
+                    options.actModeThinkingBudgetTokens = clippedValue;
+                }
+            }
+            else {
+                return handler;
+            }
+        }
+    }
+    catch (error) {
+        Logger.error("buildApiHandler error:", error);
+    }
+    return createHandlerForProvider(apiProvider, options, mode);
+}
+//# sourceMappingURL=index.js.map

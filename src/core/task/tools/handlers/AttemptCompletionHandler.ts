@@ -6,6 +6,7 @@ import * as NotificationHook from "@core/hooks/notification-hook"
 import { formatResponse } from "@core/prompts/responses"
 import { processFilesIntoText } from "@integrations/misc/extract-text"
 import { showSystemNotification } from "@integrations/notifications"
+import { openSummaryViewer } from "@integrations/summary-viewer/SummaryViewerManager"
 import { telemetryService } from "@services/telemetry"
 import { findLastIndex } from "@shared/array"
 import { COMPLETION_RESULT_CHANGES_FLAG } from "@shared/ExtensionMessage"
@@ -227,6 +228,19 @@ export class AttemptCompletionHandler implements IToolHandler, IPartialBlockHand
 			},
 			{ message: result },
 		)
+
+		// Open the formatted Summary Viewer page automatically when enabled
+		const summaryViewerEnabled = config.services.stateManager.getGlobalStateKey("summaryViewerEnabled") ?? true
+		if (summaryViewerEnabled) {
+			try {
+				await openSummaryViewer(result, {
+					taskId: config.taskId,
+					isDirectCompletion: true,
+				})
+			} catch (error) {
+				Logger.error("[SummaryViewer] Failed to open summary viewer:", error)
+			}
+		}
 
 		const { response, text, images, files: completionFiles } = await config.callbacks.ask("completion_result", "", false)
 		const prefix = "[attempt_completion] Result: Done"

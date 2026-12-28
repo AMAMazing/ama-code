@@ -1,7 +1,10 @@
+import type { ExtensionMessage, SummaryViewerState } from "@shared/ExtensionMessage"
+import { StringRequest } from "@shared/proto/cline/common"
 import { VSCodeCheckbox, VSCodeLink } from "@vscode/webview-ui-toolkit/react"
-import { useState } from "react"
+import { useCallback, useEffect, useState } from "react"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { useExtensionState } from "@/context/ExtensionStateContext"
+import { FileServiceClient } from "@/services/grpc-client"
 import PreferredLanguageSetting from "../PreferredLanguageSetting"
 import Section from "../Section"
 import { updateSetting } from "../utils/settingsHandlers"
@@ -9,6 +12,7 @@ import { useApiConfigurationHandlers } from "../utils/useApiConfigurationHandler
 
 const NTFY_TOPIC_HEADER = "x-clinex-ntfy-topic"
 const NTFY_LEVEL_HEADER = "x-clinex-ntfy-level"
+const AMA_SUMMARY_URI_PREFIX = "ama-summary://"
 
 function generateRandomTopic(): string {
 	const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
@@ -29,6 +33,38 @@ const GeneralSettingsSection = ({ renderSectionHeader }: GeneralSettingsSectionP
 	const { telemetrySetting, remoteConfigSettings, apiConfiguration } = useExtensionState()
 	const { handleFieldChange } = useApiConfigurationHandlers()
 	const [copied, setCopied] = useState(false)
+	const [summaryViewerState, setSummaryViewerState] = useState<SummaryViewerState>({
+		enabled: true,
+		templatePath: "",
+		hasCustomTemplate: false,
+	})
+
+	const triggerSummaryViewerAction = useCallback((action: string) => {
+		FileServiceClient.openFile(StringRequest.create({ value: `${AMA_SUMMARY_URI_PREFIX}${action}` })).catch((error) => {
+			console.error(`Failed to run summary viewer action "${action}":`, error)
+		})
+	}, [])
+
+	useEffect(() => {
+		const handleMessage = (event: MessageEvent) => {
+			const message = event.data as ExtensionMessage | undefined
+			if (message?.type === "summary_viewer_state" && message.summaryViewerState) {
+				setSummaryViewerState(message.summaryViewerState)
+			}
+		}
+
+		window.addEventListener("message", handleMessage)
+		triggerSummaryViewerAction("sync-state")
+
+		return () => {
+			window.removeEventListener("message", handleMessage)
+		}
+	}, [triggerSummaryViewerAction])
+
+	const toggleSummaryViewer = (checked: boolean) => {
+		setSummaryViewerState((prev) => ({ ...prev, enabled: checked }))
+		triggerSummaryViewerAction(`set-enabled/${checked ? "true" : "false"}`)
+	}
 
 	const currentHeaders = apiConfiguration?.openAiHeaders || {}
 	const ntfyTopic = currentHeaders[NTFY_TOPIC_HEADER] || ""
@@ -60,10 +96,95 @@ const GeneralSettingsSection = ({ renderSectionHeader }: GeneralSettingsSectionP
 		})
 	}
 
+	const secondaryButtonStyle: React.CSSProperties = {
+		fontSize: 11.5,
+		fontWeight: 500,
+		padding: "5px 10px",
+		borderRadius: 4,
+		outline: "none",
+		cursor: "pointer",
+		backgroundColor: "var(--vscode-button-secondaryBackground)",
+		color: "var(--vscode-button-secondaryForeground)",
+		border: "1px solid var(--vscode-dropdown-border)",
+	}
+
 	return (
 		<div>
 			{renderSectionHeader("general")}
 			<Section>
+				<div style={{ marginBottom: 14 }}>
+					<div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 4 }}>
+						<span style={{ fontWeight: 500, fontSize: 12 }}>Completion Summary Page</span>
+						{summaryViewerState.hasCustomTemplate && (
+							<span
+								style={{
+									fontSize: 10.5,
+									padding: "1px 6px",
+									borderRadius: 999,
+									backgroundColor: "var(--vscode-badge-background)",
+									color: "var(--vscode-badge-foreground)",
+								}}>
+								Customized
+							</span>
+						)}
+					</div>
+
+					<VSCodeCheckbox
+						checked={summaryViewerState.enabled}
+						onChange={(e: any) => {
+							const checked = e.target.checked === true
+							toggleSummaryViewer(checked)
+						}}>
+						Automatically open formatted summary page on completion
+					</VSCodeCheckbox>
+
+					<p className="text-sm mt-[5px] mb-[8px] text-description">
+						Opens a clean, readable Summary tab whenever AMA Code completes a task. Edit the HTML/CSS template code to
+						customize styling — saving automatically refreshes the open summary page.
+					</p>
+
+					<div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+						<button
+							onClick={() => triggerSummaryViewerAction("edit-template")}
+							style={secondaryButtonStyle}
+							type="button">
+							Edit Template Code
+						</button>
+						<button
+							onClick={() => triggerSummaryViewerAction("preview")}
+							style={secondaryButtonStyle}
+							type="button">
+							Preview
+						</button>
+						<button
+							disabled={!summaryViewerState.hasCustomTemplate}
+							onClick={() => triggerSummaryViewerAction("reset-template")}
+							style={{
+								...secondaryButtonStyle,
+								opacity: summaryViewerState.hasCustomTemplate ? 1 : 0.5,
+								cursor: summaryViewerState.hasCustomTemplate ? "pointer" : "not-allowed",
+							}}
+							type="button">
+							Reset Default
+						</button>
+					</div>
+
+					{summaryViewerState.templatePath && (
+						<div
+							style={{
+								marginTop: 6,
+								fontSize: 11,
+								color: "var(--vscode-descriptionForeground)",
+								overflow: "hidden",
+								textOverflow: "ellipsis",
+								whiteSpace: "nowrap",
+							}}
+							title={summaryViewerState.templatePath}>
+							Template: <code>{summaryViewerState.templatePath}</code>
+						</div>
+					)}
+				</div>
+
 				<div style={{ marginBottom: 14 }}>
 					<label style={{ display: "block", marginBottom: 4 }}>
 						<span style={{ fontWeight: 500, fontSize: 12 }}>Push Notifications (ntfy)</span>

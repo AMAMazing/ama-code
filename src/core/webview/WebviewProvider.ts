@@ -117,7 +117,7 @@ export abstract class WebviewProvider {
 				<link rel="stylesheet" type="text/css" href="${stylesUrl}">
 				<link href="${codiconsUrl}" rel="stylesheet" />
 				<meta http-equiv="Content-Security-Policy" content="default-src 'none';
-					connect-src ${this.getCspSource()} https://*.posthog.com https://*.cline.bot; 
+					connect-src ${this.getCspSource()} https://*.posthog.com https://*.cline.bot https://pypi.org https://files.pythonhosted.org; 
 					font-src ${this.getCspSource()} data: https://fonts.gstatic.com; 
 					style-src ${this.getCspSource()} 'unsafe-inline' https://fonts.googleapis.com; 
 					img-src ${this.getCspSource()} https: data:; 

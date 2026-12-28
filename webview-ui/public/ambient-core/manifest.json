@@ -1,16 +1,12 @@
 {
-  "syncedAt": "2026-11-27T20:15:59.960Z",
+  "syncedAt": "2026-12-28T06:30:11.492Z",
   "sourceCommit": "5c9982f92ff7526a10dcada3c63115abae21ef6d",
   "files": [
     "app.js",
     "emojis.js",
-    "media-engine.js",
-    "media.css",
     "phonetics.js",
     "style.css",
     "sync.js",
-    "thai-coach.js",
-    "trancy-parser.js",
     "tutorial.js"
   ]
 }

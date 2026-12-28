@@ -16,6 +16,7 @@ import { ClineMessageModelInfo } from "./messages"
 import { OnboardingModelGroup } from "./proto/cline/state"
 import { Mode } from "./storage/types"
 import { TelemetrySetting } from "./TelemetrySetting"
+import type { TalkToLlmModelsState } from "./talktollmModels"
 import { UserInfo } from "./UserInfo"
 
 export interface ManualModeState {
@@ -26,11 +27,19 @@ export interface ManualModeState {
 	error?: string
 }
 
+export interface SummaryViewerState {
+	enabled: boolean
+	templatePath: string
+	hasCustomTemplate: boolean
+}
+
 // webview will hold state
 export interface ExtensionMessage {
-	type: "grpc_response" | "manual_mode_state"
+	type: "grpc_response" | "manual_mode_state" | "summary_viewer_state" | "talktollm_models"
 	grpc_response?: GrpcResponse
 	manualModeState?: ManualModeState
+	summaryViewerState?: SummaryViewerState
+	talktollmModels?: TalkToLlmModelsState
 }
 
 export type GrpcResponse = {

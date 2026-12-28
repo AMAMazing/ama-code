@@ -1,7 +1,14 @@
 export interface WebviewMessage {
-	type: "grpc_request" | "grpc_request_cancel" | "manual_get_state" | "manual_copy_prompt" | "manual_paste_response"
+	type:
+		| "grpc_request"
+		| "grpc_request_cancel"
+		| "manual_get_state"
+		| "manual_copy_prompt"
+		| "manual_paste_response"
+		| "talktollm_get_models"
 	grpc_request?: GrpcRequest
 	grpc_request_cancel?: GrpcCancel
+	forceRefresh?: boolean
 }
 
 export type GrpcRequest = {

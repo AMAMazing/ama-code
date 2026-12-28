@@ -1,7 +1,15 @@
 import { Mode } from "@shared/storage/types"
-import { useEffect } from "react"
+import { useCallback, useEffect, useMemo, useState } from "react"
 import styled from "styled-components"
 import { normalizeApiConfiguration } from "@/components/settings/utils/providerUtils"
+import {
+	getCachedTalkToLlmCatalog,
+	getFallbackTalkToLlmCatalog,
+	saveCachedTalkToLlmCatalog,
+	type TalkToLlmCatalog,
+	type TalkToLlmModelsState,
+} from "@/components/settings/utils/talktollmModels"
+import { PLATFORM_CONFIG } from "@/config/platform.config"
 import { useExtensionState } from "@/context/ExtensionStateContext"
 import { OPENROUTER_MODEL_PICKER_Z_INDEX } from "./OpenRouterModelPicker"
 import { OpenAICompatibleProvider } from "./providers/OpenAICompatible"
@@ -11,18 +19,6 @@ export const TALKTOLM_BASE_URL_MARKER = "talktollm://local"
 export const MANUAL_MODE_BASE_URL_MARKER = "manual://local"
 
 type ProviderMode = "openai" | "talktollm" | "manual"
-
-const AISTUDIO_SUBMODELS = [
-	{ value: "aistudio-carbon", label: "Gemini 4 Carbon", aliases: ["aistudio-carbon", "gemini-4-carbon"] },
-	{ value: "aistudio-neon", label: "Gemini 4 Neon", aliases: ["aistudio-neon", "gemini-4-neon"] },
-	{ value: "aistudio-argon", label: "Gemini 4 Argon", aliases: ["aistudio-argon", "gemini-4-argon"] },
-	{ value: "aistudio-hydrogen", label: "Gemini 4 Hydrogen", aliases: ["aistudio-hydrogen", "gemini-4-hydrogen"] },
-	{ value: "aistudio-pro", label: "Gemini Pro", aliases: ["aistudio", "aistudio-pro"] },
-	{ value: "aistudio-flash", label: "Gemini Flash", aliases: ["aistudio_flash", "aistudio-flash"] },
-	{ value: "aistudio-flash-lite", label: "Gemini Flash Lite", aliases: ["gemini-3.1-flash-lite-preview", "aistudio-flash-lite"] },
-]
-
-const AISTUDIO_ALL_IDS = new Set(AISTUDIO_SUBMODELS.flatMap((m) => m.aliases))
 
 interface ApiOptionsProps {
 	showModelOptions: boolean
@@ -51,6 +47,36 @@ const FieldLabel = styled.label`
 	margin-bottom: 6px;
 	font-size: 12px;
 	font-weight: 500;
+`
+
+const ModelHeaderRow = styled.div`
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	margin-bottom: 6px;
+`
+
+const RefreshButton = styled.button`
+	display: inline-flex;
+	align-items: center;
+	gap: 4px;
+	padding: 2px 6px;
+	font-size: 10.5px;
+	border-radius: 4px;
+	cursor: pointer;
+	border: 1px solid var(--vscode-dropdown-border);
+	background: var(--vscode-input-background);
+	color: var(--vscode-descriptionForeground);
+
+	&:hover:not(:disabled) {
+		border-color: var(--vscode-focusBorder);
+		color: var(--vscode-foreground);
+	}
+	&:disabled {
+		opacity: 0.6;
+		cursor: default;
+	}
 `
 
 const OptionList = styled.div`
@@ -184,13 +210,80 @@ const ApiOptions = ({
 	const { selectedProvider } = normalizeApiConfiguration(apiConfiguration, currentMode)
 	const { handleFieldsChange, handleModeFieldChange } = useApiConfigurationHandlers()
 
+	const [catalog, setCatalog] = useState<TalkToLlmCatalog>(
+		() => getCachedTalkToLlmCatalog() || getFallbackTalkToLlmCatalog(),
+	)
+	const [isSyncingCatalog, setIsSyncingCatalog] = useState(false)
+	const [catalogSyncError, setCatalogSyncError] = useState<string | null>(null)
+
+	const requestCatalogSync = useCallback((forceRefresh = false) => {
+		setIsSyncingCatalog(true)
+		setCatalogSyncError(null)
+		PLATFORM_CONFIG.postMessage({
+			type: "talktollm_get_models",
+			forceRefresh,
+		})
+	}, [])
+
 	const isTalkToLlm = apiConfiguration?.openAiBaseUrl === TALKTOLM_BASE_URL_MARKER
 	const isManualMode = apiConfiguration?.openAiBaseUrl === MANUAL_MODE_BASE_URL_MARKER
 	const activeProviderMode: ProviderMode = isTalkToLlm ? "talktollm" : isManualMode ? "manual" : "openai"
 
-	const currentModel =
+	useEffect(() => {
+		if (!isTalkToLlm) {
+			return
+		}
+
+		const handleMessage = (event: MessageEvent) => {
+			const msg = event.data
+			if (msg?.type !== "talktollm_models" || !msg.talktollmModels) {
+				return
+			}
+			const state = msg.talktollmModels as TalkToLlmModelsState
+			if (state.catalog) {
+				setCatalog(state.catalog)
+				if (state.catalog.source === "pypi") {
+					saveCachedTalkToLlmCatalog(state.catalog)
+				}
+			}
+			setIsSyncingCatalog(Boolean(state.syncing))
+			setCatalogSyncError(state.error || null)
+		}
+
+		window.addEventListener("message", handleMessage)
+		requestCatalogSync(false)
+
+		return () => {
+			window.removeEventListener("message", handleMessage)
+		}
+	}, [isTalkToLlm, requestCatalogSync])
+
+	const aiStudioAllIds = useMemo(() => {
+		const ids = new Set<string>()
+		for (const sub of catalog.aiStudioModels) {
+			ids.add(sub.value)
+			for (const alias of sub.aliases) {
+				ids.add(alias)
+			}
+		}
+		return ids
+	}, [catalog.aiStudioModels])
+
+	const allTalkToLlmIds = useMemo(() => {
+		const ids = new Set<string>(aiStudioAllIds)
+		for (const top of catalog.topModels) {
+			ids.add(top.id)
+			for (const alias of top.aliases) {
+				ids.add(alias)
+			}
+		}
+		return ids
+	}, [aiStudioAllIds, catalog.topModels])
+
+	const rawCurrentModel =
 		(currentMode === "plan" ? apiConfiguration?.planModeOpenAiModelId : apiConfiguration?.actModeOpenAiModelId) || "gemini"
-	const isAiStudioModel = AISTUDIO_ALL_IDS.has(currentModel)
+	const currentModel = rawCurrentModel.toLowerCase()
+	const isAiStudioModel = aiStudioAllIds.has(currentModel) || currentModel.startsWith("aistudio")
 
 	useEffect(() => {
 		if (selectedProvider !== "openai") {
@@ -201,9 +294,9 @@ const ApiOptions = ({
 	const selectProviderMode = async (target: ProviderMode) => {
 		if (target === "talktollm") {
 			const defaultTalkModel =
-				currentModel && (currentModel === "gemini" || currentModel === "deepseek" || AISTUDIO_ALL_IDS.has(currentModel))
+				currentModel && allTalkToLlmIds.has(currentModel)
 					? currentModel
-					: "gemini"
+					: catalog.topModels[0]?.id || "gemini"
 			await handleFieldsChange({
 				planModeApiProvider: "openai",
 				actModeApiProvider: "openai",
@@ -241,8 +334,10 @@ const ApiOptions = ({
 	const selectTalkToLlmModel = async (model: string) => {
 		let targetModel = model
 		if (model === "aistudio") {
-			const matchingSub = AISTUDIO_SUBMODELS.find((m) => m.aliases.includes(currentModel))
-			targetModel = matchingSub ? matchingSub.value : "aistudio-carbon"
+			const matchingSub = catalog.aiStudioModels.find(
+				(m) => m.value === currentModel || m.aliases.includes(currentModel),
+			)
+			targetModel = matchingSub ? matchingSub.value : catalog.aiStudioModels[0]?.value || "aistudio-pro"
 		}
 		await handleFieldsChange({
 			openAiBaseUrl: TALKTOLM_BASE_URL_MARKER,
@@ -253,13 +348,37 @@ const ApiOptions = ({
 	}
 
 	const activeAiStudioValue =
-		AISTUDIO_SUBMODELS.find((m) => m.aliases.includes(currentModel))?.value || "aistudio-carbon"
+		catalog.aiStudioModels.find((m) => m.value === currentModel || m.aliases.includes(currentModel))?.value ||
+		(isAiStudioModel ? currentModel : catalog.aiStudioModels[0]?.value || "aistudio-pro")
 
-	const modelChoices = [
-		{ id: "gemini", label: "🧠 Gemini", active: currentModel === "gemini" },
-		{ id: "deepseek", label: "🔍 DeepSeek", active: currentModel === "deepseek" },
-		{ id: "aistudio", label: "🎨 AIStudio", active: isAiStudioModel },
-	] as const
+	const modelChoices = useMemo(() => {
+		const choices = catalog.topModels.map((m) => ({
+			id: m.id,
+			label: m.label,
+			active: currentModel === m.id || m.aliases.includes(currentModel),
+		}))
+		if (catalog.aiStudioModels.length > 0) {
+			choices.push({
+				id: "aistudio",
+				label: "🎨 AIStudio",
+				active: isAiStudioModel,
+			})
+		}
+		return choices
+	}, [catalog.topModels, catalog.aiStudioModels.length, currentModel, isAiStudioModel])
+
+	const aiStudioOptions = useMemo(() => {
+		if (!isAiStudioModel || catalog.aiStudioModels.some((m) => m.value === activeAiStudioValue)) {
+			return catalog.aiStudioModels
+		}
+		return [
+			...catalog.aiStudioModels,
+			{ value: currentModel, label: currentModel, aliases: [currentModel] },
+		]
+	}, [catalog.aiStudioModels, isAiStudioModel, activeAiStudioValue, currentModel])
+
+	const catalogBadge =
+		catalog.version && catalog.version !== "bundled" ? `talktollm v${catalog.version}` : "bundled fallback"
 
 	return (
 		<div style={{ display: "flex", flexDirection: "column", gap: 14, marginBottom: isPopup ? -10 : 0 }}>
@@ -307,7 +426,18 @@ const ApiOptions = ({
 
 			{isTalkToLlm ? (
 				<div>
-					<FieldLabel id="talktollm-model-label">AI Model</FieldLabel>
+					<ModelHeaderRow>
+						<FieldLabel id="talktollm-model-label" style={{ marginBottom: 0 }}>
+							AI Model
+						</FieldLabel>
+						<RefreshButton
+							disabled={isSyncingCatalog}
+							onClick={() => requestCatalogSync(true)}
+							title={catalogSyncError ? `Sync warning: ${catalogSyncError}` : `Synced from PyPI (${catalogBadge})`}
+							type="button">
+							<span>{isSyncingCatalog ? "Syncing..." : `↻ ${catalogBadge}`}</span>
+						</RefreshButton>
+					</ModelHeaderRow>
 					<ChipGrid aria-labelledby="talktollm-model-label" role="radiogroup">
 						{modelChoices.map((m) => (
 							<Chip
@@ -338,7 +468,7 @@ const ApiOptions = ({
 								id="aistudio-submodel-select"
 								onChange={(e) => selectTalkToLlmModel(e.target.value)}
 								value={activeAiStudioValue}>
-								{AISTUDIO_SUBMODELS.map((sub) => (
+								{aiStudioOptions.map((sub) => (
 									<option key={sub.value} value={sub.value}>
 										{sub.label}
 									</option>
